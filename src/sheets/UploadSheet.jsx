@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { Sheet } from '../ui/Sheet.jsx';
 import { Icon } from '../ui/Icon.jsx';
@@ -11,10 +11,10 @@ import { AUDIO_ACCEPT, IMAGE_ACCEPT, audioType, imageType, readDuration, titleFr
 
 /** Upload a new song, or edit one when songId is given. */
 export function UploadSheet({ songId, onClose }) {
-  const { me, songs, songsById, act } = useVault();
+  const { me, songs, songsById, act, refresh } = useVault();
   const { toast } = useToast();
   const editing = songId ? songsById[songId] : null;
-  const [audio, setAudio] = useState(null);
+  const [audios, setAudios] = useState([]);
   const [cover, setCover] = useState(null);
   const [form, setForm] = useState(() => ({
     title: editing?.title ?? '',
@@ -30,7 +30,6 @@ export function UploadSheet({ songId, onClose }) {
   const existingCover = useFileUrl(editing?.coverKey);
   const coverPreview = useMemo(() => (cover ? URL.createObjectURL(cover) : null), [cover]);
   useEffect(() => () => coverPreview && URL.revokeObjectURL(coverPreview), [coverPreview]);
-  const audioInput = useRef(null);
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const toggleArtist = (id) =>
@@ -42,20 +41,25 @@ export function UploadSheet({ songId, onClose }) {
     [songs, songId],
   );
 
-  const pickAudio = (file) => {
-    if (!file) return;
-    if (!audioType(file)) {
-      setError('That file type is not supported. Use M4A, MP3, WAV, AAC or FLAC.');
-      return;
-    }
-    setError(null);
-    setAudio(file);
-    if (!form.title) set({ title: titleFromFilename(file.name) });
+  const bulk = audios.length > 1;
+
+  const pickAudio = (fileList) => {
+    const files = [...(fileList ?? [])];
+    if (!files.length) return;
+    const good = files.filter((f) => audioType(f));
+    setError(
+      good.length < files.length
+        ? `${files.length - good.length} file(s) skipped: use M4A, MP3, WAV, AAC or FLAC.`
+        : null,
+    );
+    if (!good.length) return;
+    setAudios(good);
+    if (good.length === 1 && !form.title) set({ title: titleFromFilename(good[0].name) });
   };
 
   const problem =
-    (!editing && !audio && 'Pick a song file.') ||
-    (!form.title.trim() && 'Add a title.') ||
+    (!editing && !audios.length && 'Pick at least one song.') ||
+    (!bulk && !form.title.trim() && 'Add a title.') ||
     (!form.artists.length && 'Pick at least one artist.') ||
     (form.bandlabUrl.trim() && !isBandlabUrl(form.bandlabUrl.trim()) && 'The BandLab link must start with https://www.bandlab.com') ||
     (cover && !imageType(cover) && 'Cover must be JPG, PNG or WebP.') ||
@@ -74,9 +78,27 @@ export function UploadSheet({ songId, onClose }) {
         });
         toast('Song updated');
       } else {
-        const duration = await readDuration(audio);
-        await act((b) => b.uploadSong({ audio, cover, meta: { ...form, duration }, onProgress: setProgress }));
-        toast(`"${form.title.trim()}" is in the Vault`);
+        const shared = bulk ? { ...form, version: '', parentId: '', bandlabUrl: '' } : form;
+        let done = 0;
+        try {
+          await act(async (b) => {
+            for (const audio of audios) {
+              const meta = { ...shared, title: bulk ? titleFromFilename(audio.name) || audio.name : form.title, duration: await readDuration(audio) };
+              await b.uploadSong({
+                audio,
+                cover: bulk ? null : cover,
+                meta,
+                onProgress: (p) => setProgress((done + p) / audios.length),
+              });
+              done++;
+              setProgress(done / audios.length);
+            }
+          });
+        } catch (err) {
+          await refresh(); // show the songs that did go through
+          throw new Error(done ? `Added ${done} of ${audios.length}, then: ${err.message}` : err.message);
+        }
+        toast(bulk ? `${audios.length} songs are in the Vault` : `"${form.title.trim()}" is in the Vault`);
         navigator.vibrate?.([10, 40, 10]);
       }
       onClose();
@@ -90,29 +112,45 @@ export function UploadSheet({ songId, onClose }) {
     <Sheet onClose={onClose} title={editing ? 'Edit song' : 'Add to the Vault'} wide>
       <form className="form" onSubmit={submit}>
         {!editing && (
+          <>
           <motion.label
-            className={`dropzone ${audio ? 'has-file' : ''}`}
+            className={`dropzone ${audios.length ? 'has-file' : ''}`}
             whileTap={{ scale: 0.97 }}
             transition={spring}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              pickAudio(e.dataTransfer.files[0]);
+              pickAudio(e.dataTransfer.files);
             }}
           >
-            <input ref={audioInput} type="file" accept={AUDIO_ACCEPT} hidden onChange={(e) => pickAudio(e.target.files[0])} />
-            <Icon name={audio ? 'check' : 'music'} size={30} />
-            <strong>{audio ? audio.name : 'Tap to pick a song'}</strong>
+            <input type="file" accept={AUDIO_ACCEPT} multiple hidden onChange={(e) => { pickAudio(e.target.files); e.target.value = ''; }} />
+            <Icon name={audios.length ? 'check' : 'music'} size={30} />
+            <strong>
+              {!audios.length ? 'Pick songs from your device' : bulk ? `${audios.length} songs selected` : audios[0].name}
+            </strong>
             <span className="muted small">
-              {audio ? `${(audio.size / 1e6).toFixed(1)} MB` : 'M4A, MP3, WAV, AAC or FLAC'}
+              {!audios.length
+                ? 'One or many. M4A, MP3, WAV, AAC or FLAC'
+                : `${(audios.reduce((n, f) => n + f.size, 0) / 1e6).toFixed(1)} MB · tap to change`}
             </span>
           </motion.label>
+          {bulk && (
+            <ul className="bulk-list">
+              {audios.map((f) => (
+                <li key={f.name + f.size}>{titleFromFilename(f.name) || f.name}</li>
+              ))}
+            </ul>
+          )}
+          </>
         )}
 
+        {!bulk && (
         <label className="field">
           <span>Title</span>
           <input className="input" value={form.title} maxLength={120} onChange={(e) => set({ title: e.target.value })} />
         </label>
+        )}
+        {bulk && <p className="muted small">Titles come from the file names. You can edit any song afterwards.</p>}
 
         <div className="field">
           <span>Artists</span>
@@ -148,7 +186,8 @@ export function UploadSheet({ songId, onClose }) {
           </div>
         </div>
 
-        <div className="field-pair">
+        <div className={bulk ? '' : 'field-pair'}>
+          {!bulk && (
           <label className="field">
             <span>Version</span>
             <input
@@ -165,6 +204,7 @@ export function UploadSheet({ songId, onClose }) {
               ))}
             </datalist>
           </label>
+          )}
           <label className="field">
             <span>Project</span>
             <input
@@ -183,6 +223,7 @@ export function UploadSheet({ songId, onClose }) {
           </label>
         </div>
 
+        {!bulk && (
         <label className="field">
           <span>Version of another song?</span>
           <select className="input" value={form.parentId ?? ''} onChange={(e) => set({ parentId: e.target.value })}>
@@ -195,7 +236,9 @@ export function UploadSheet({ songId, onClose }) {
             ))}
           </select>
         </label>
+        )}
 
+        {!bulk && (
         <div className="field">
           <span>Cover art</span>
           <label className="cover-pick">
@@ -208,7 +251,9 @@ export function UploadSheet({ songId, onClose }) {
             <span className="muted small">{cover ? cover.name : 'Optional. Tap to pick an image.'}</span>
           </label>
         </div>
+        )}
 
+        {!bulk && (
         <label className="field">
           <span>BandLab link</span>
           <input
@@ -220,11 +265,12 @@ export function UploadSheet({ songId, onClose }) {
             onChange={(e) => set({ bandlabUrl: e.target.value })}
           />
         </label>
+        )}
 
-        {(error || (problem && (audio || editing))) && <p className="error">{error || problem}</p>}
+        {(error || (problem && (audios.length || editing))) && <p className="error">{error || problem}</p>}
 
         <Press className="btn primary big" type="submit" disabled={!!problem || progress !== null} scale={0.96}>
-          {progress === null ? (editing ? 'Save changes' : 'Upload to the Vault') : `Uploading ${Math.round(progress * 100)}%`}
+          {progress === null ? (editing ? 'Save changes' : bulk ? `Add ${audios.length} songs` : 'Upload to the Vault') : `Adding ${Math.round(progress * 100)}%`}
           {progress !== null && (
             <motion.span className="btn-progress" animate={{ scaleX: progress }} transition={spring} />
           )}

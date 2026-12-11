@@ -14,7 +14,8 @@ export function imageType(file) {
   return IMAGE_EXT[ext(file.name)] ?? (Object.values(IMAGE_EXT).includes(file.type) ? file.type : null);
 }
 
-export const AUDIO_ACCEPT = Object.keys(AUDIO_EXT).map((e) => `.${e}`).join(',');
+// 'audio/*' first: Android's file picker greys out M4A when only extensions are listed.
+export const AUDIO_ACCEPT = `audio/*,${Object.keys(AUDIO_EXT).map((e) => `.${e}`).join(',')}`;
 export const IMAGE_ACCEPT = Object.keys(IMAGE_EXT).map((e) => `.${e}`).join(',');
 
 /** "02 Tony - Night Drive (rough).m4a" -> "Night Drive (rough)" */
