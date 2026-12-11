@@ -1,0 +1,9 @@
+node_modules
+dist
+.env.local
+members.csv
+manifest.csv
+imported.json
+*.zip
+.env*
+!.env.example
